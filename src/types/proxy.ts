@@ -123,11 +123,19 @@ export interface GlobalProxyConfig {
   enableLogging: boolean;
 }
 
+// Subagent model 字段分流规则
+export interface SubagentModelRoute {
+  model: string;
+  providerId: string;
+}
+
 // 应用级代理配置（每个 app 独立）
 export interface AppProxyConfig {
   appType: string;
   enabled: boolean;
   autoFailoverEnabled: boolean;
+  subagentProviderId?: string | null;
+  subagentModelRoutes?: SubagentModelRoute[];
   maxRetries: number;
   streamingFirstByteTimeout: number;
   streamingIdleTimeout: number;

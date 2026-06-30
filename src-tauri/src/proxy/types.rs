@@ -164,6 +164,16 @@ pub struct GlobalProxyConfig {
     pub enable_logging: bool,
 }
 
+/// Subagent model 字段分流规则
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentModelRoute {
+    /// Claude subagent frontmatter 中的 model 字段（精确匹配）
+    pub model: String,
+    /// 命中该 model 后改用的供应商 ID
+    pub provider_id: String,
+}
+
 /// 应用级代理配置（每个 app 独立）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +184,12 @@ pub struct AppProxyConfig {
     pub enabled: bool,
     /// 该 app 自动故障转移开关
     pub auto_failover_enabled: bool,
+    /// subagent 流量改用的供应商 ID（None/空 = 不分流）
+    #[serde(default)]
+    pub subagent_provider_id: Option<String>,
+    /// subagent model 字段分流规则（按 model 精确匹配，优先于 header 规则）
+    #[serde(default)]
+    pub subagent_model_routes: Vec<SubagentModelRoute>,
     /// 最大重试次数
     pub max_retries: u32,
     /// 流式首字超时（秒）

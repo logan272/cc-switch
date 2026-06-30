@@ -162,6 +162,8 @@ export function AutoFailoverConfigPanel({
       await updateConfig.mutateAsync({
         appType,
         enabled: config.enabled,
+        subagentProviderId: config.subagentProviderId,
+        subagentModelRoutes: config.subagentModelRoutes,
         autoFailoverEnabled: formData.autoFailoverEnabled,
         maxRetries: raw.maxRetries,
         streamingFirstByteTimeout: raw.streamingFirstByteTimeout,

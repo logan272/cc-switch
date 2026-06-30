@@ -12,7 +12,26 @@ use crate::proxy::{
     ProxyError,
 };
 use axum::http::HeaderMap;
+use serde_json::Value;
 use std::time::Instant;
+
+fn is_claude_subagent_request(headers: &HeaderMap, body: &Value) -> bool {
+    if headers.contains_key("x-claude-code-agent-id") {
+        return true;
+    }
+
+    match body.get("system") {
+        Some(Value::String(system)) => system.contains("cc_is_subagent=true"),
+        Some(Value::Array(blocks)) => blocks.iter().any(|block| {
+            block
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|text| text.contains("cc_is_subagent=true"))
+                .unwrap_or(false)
+        }),
+        _ => false,
+    }
+}
 
 /// 流式超时配置
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +126,7 @@ impl RequestContext {
         let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
         let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
 
-        let current_provider_id =
+        let mut current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();
 
         // 从请求体提取模型名称
@@ -131,7 +150,7 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let providers = state
+        let mut providers = state
             .provider_router
             .select_providers(app_type_str)
             .await
@@ -142,6 +161,60 @@ impl RequestContext {
                 crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
                 _ => ProxyError::DatabaseError(e.to_string()),
             })?;
+
+        // Claude subagent 分流（仅 claude）：
+        //  规则一（优先）：按 custom subagent 的 model 字段精确匹配 → 指定供应商
+        //  规则二：请求带 subagent 标记（header / cc_is_subagent）→ subagent 供应商
+        if matches!(app_type, AppType::Claude) {
+            let mut routed_provider_id: Option<String> = None;
+            let mut routed_reason = "";
+
+            // 规则一：model 字段分流
+            if !app_config.subagent_model_routes.is_empty() {
+                if let Some(route) = app_config
+                    .subagent_model_routes
+                    .iter()
+                    .find(|r| !r.model.is_empty() && r.model == request_model)
+                {
+                    routed_provider_id = Some(route.provider_id.clone());
+                    routed_reason = "model-route";
+                }
+            }
+
+            // 规则二：header / cc_is_subagent 标记分流
+            if routed_provider_id.is_none() && is_claude_subagent_request(headers, body) {
+                if let Some(id) = app_config
+                    .subagent_provider_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                {
+                    routed_provider_id = Some(id.to_string());
+                    routed_reason = "subagent-header";
+                }
+            }
+
+            if let Some(target_id) = routed_provider_id {
+                match state.db.get_provider_by_id(&target_id, app_type_str) {
+                    Ok(Some(target_provider)) => {
+                        log::info!(
+                            "[{tag}] Subagent routing ({routed_reason}): model={request_model} -> provider {} ({target_id})",
+                            target_provider.name
+                        );
+                        providers = vec![target_provider];
+                        // 把本请求的「起始 current provider」也设为分流目标，避免
+                        // forwarder 把「实际 provider ≠ current」误判为故障转移而持久化切换，
+                        // 否则会把全局当前供应商切走，连累主线程。
+                        current_provider_id = target_id.to_string();
+                    }
+                    Ok(None) => {
+                        log::warn!(
+                            "[{tag}] Subagent routing ({routed_reason}): provider not found: {target_id}; using default provider chain"
+                        );
+                    }
+                    Err(e) => return Err(ProxyError::DatabaseError(e.to_string())),
+                }
+            }
+        }
 
         let provider = providers
             .first()
